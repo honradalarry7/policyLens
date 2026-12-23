@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PolicyLens</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1c2430; --muted:#667085; --line:#e3e6eb; --accent:#1f5fbf; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:14px 24px; background:var(--card); border-bottom:1px solid var(--line); }
+  header b { font-size:18px; } header span { color:var(--muted); margin-left:10px; }
+  main { display:grid; grid-template-columns:280px 1fr; gap:20px; padding:20px 24px; max-width:1200px; margin:auto; }
+  @media (max-width:760px) { main { grid-template-columns:1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:0 0 10px; }
+  ul { list-style:none; margin:10px 0 0; padding:0; }
+  li.doc { display:flex; justify-content:space-between; gap:8px; padding:6px 0; border-top:1px solid var(--line); font-size:14px; }
+  li.doc small { color:var(--muted); display:block; }
+  button { font:inherit; padding:8px 14px; border:0; border-radius:6px; background:var(--accent); color:#fff; cursor:pointer; }
+  button.link { background:none; color:var(--muted); padding:0; }
+  button:disabled { opacity:.5; cursor:wait; }
+  form { display:flex; gap:8px; }
+  input[type=text] { flex:1; font:inherit; padding:9px 12px; border:1px solid var(--line); border-radius:6px; }
+  #answer { white-space:pre-wrap; margin:16px 0 0; }
+  .cite { color:var(--accent); cursor:pointer; font-weight:600; }
+  .src { border-left:3px solid var(--line); padding:6px 12px; margin-top:10px; font-size:14px; }
+  .src.on { border-color:var(--accent); background:#f0f5fd; }
+  .src b { display:block; font-size:13px; }
+  .meta { color:var(--muted); font-size:13px; margin-top:12px; }
+  .warn { color:#b54708; }
+</style>
+</head>
+<body>
+<header><b>PolicyLens</b><span>Cited answers over insurance policy documents</span></header>
+<main>
+  <section class="card">
+    <h2>Documents</h2>
+    <input type="file" id="file" accept=".pdf,.txt,.md">
+    <div class="meta" id="upload-status"></div>
+    <ul id="docs"></ul>
+  </section>
+  <section class="card">
+    <h2>Ask</h2>
+    <form id="ask">
+      <input type="text" id="q" placeholder="e.g. Is water damage from a burst pipe covered?" required>
+      <button id="go">Ask</button>
+    </form>
+    <div id="answer"></div>
+    <div class="meta" id="trace"></div>
+    <div id="sources"></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...kids);
+  return node;
+};
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  const body = res.status === 204 ? null : await res.json();
+  if (!res.ok) throw new Error(body?.detail || res.statusText);
+  return body;
+}
+async function loadDocs() {
+  const docs = await api('/documents');
+  $('docs').replaceChildren(...docs.map(d => el('li', { className: 'doc' },
+    el('div', {}, d.name, el('small', {}, `${d.pages} pages, ${d.chunks} chunks`)),
+    el('button', { className: 'link', title: 'Remove', textContent: '✕',
+      onclick: async () => { await api('/documents/' + d.id, { method: 'DELETE' }); loadDocs(); } }))));
+}
+$('file').onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  $('upload-status').textContent = 'Indexing ' + file.name + '…';
+  const form = new FormData();
+  form.append('file', file);
+  try {
+    await api('/documents', { method: 'POST', body: form });
+    $('upload-status').textContent = 'Indexed ' + file.name;
+  } catch (err) {
+    $('upload-status').textContent = 'Failed: ' + err.message;
+  }
+  e.target.value = '';
+  loadDocs();
+};
+function highlight(n) {
+  document.querySelectorAll('.src').forEach(s => s.classList.toggle('on', s.dataset.n === String(n)));
+  document.querySelector(`.src[data-n="${n}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+$('ask').onsubmit = async e => {
+  e.preventDefault();
+  $('go').disabled = true;
+  $('answer').textContent = 'Searching the documents…';
+  $('trace').textContent = '';
+  $('sources').replaceChildren();
+  try {
+    const r = await api('/ask', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: $('q').value }),
+    });
+    const known = new Set(r.sources.map(s => s.n));
+    $('answer').replaceChildren(...r.answer.split(/(\[\d+\])/).map(part => {
+      const n = /^\[(\d+)\]$/.exec(part)?.[1];
+      return n && known.has(+n)
+        ? el('span', { className: 'cite', textContent: part, onclick: () => highlight(n) })
+        : part;
+    }));
+    const calls = r.steps.map(s => s.tool + (s.args.query ? `("${s.args.query}")` : '()')).join(' → ');
+    $('trace').replaceChildren(
+      r.grounded ? '' : el('div', { className: 'warn', textContent: 'No citations in this answer. Treat it as unverified.' }),
+      `Agent steps: ${calls || 'none'} · ${r.retrieved} passages retrieved`);
+    $('sources').replaceChildren(...r.sources.map(s => {
+      const node = el('div', { className: 'src' },
+        el('b', {}, `[${s.n}] ${s.doc_name}, page ${s.page}${s.section ? ' · ' + s.section : ''}`), s.text);
+      node.dataset.n = s.n;
+      return node;
+    }));
+  } catch (err) {
+    $('answer').textContent = 'Error: ' + err.message;
+  }
+  $('go').disabled = false;
+};
+loadDocs();
+</script>
+</body>
+</html>

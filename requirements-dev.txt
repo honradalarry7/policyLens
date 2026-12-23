@@ -1,0 +1,8 @@
+# Lightweight set for tests and CI: no torch / model downloads (uses the hashing embedder).
+fastapi>=0.110
+python-multipart>=0.0.9
+httpx>=0.27
+numpy>=1.26
+faiss-cpu>=1.8
+pypdf>=4.2
+pytest>=8.0

@@ -1,0 +1,21 @@
+services:
+  ollama:
+    image: ollama/ollama
+    volumes:
+      - ollama:/root/.ollama
+
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      OLLAMA_URL: http://ollama:11434
+      POLICYLENS_LLM_MODEL: llama3.1
+    volumes:
+      - data:/data
+    depends_on:
+      - ollama
+
+volumes:
+  ollama:
+  data:
